@@ -16,7 +16,7 @@ def test_worker_subscribes_to_all_device_topics(monkeypatch):
     monkeypatch.setattr(settings, "MQTT_SUBSCRIBE", True)
     c = FakeClient()
     MQTTService()._on_connect(c, None, None, 0)
-    assert len(c.subscribed) == 5
+    assert len(c.subscribed) == 7
     assert any(t.endswith("/privacy") for t in c.subscribed)
 
 

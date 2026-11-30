@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_database
 from app.schemas.task import TaskCreate, TaskUpdate, TaskResponse
+from app.mqtt.client import mqtt_service
 from app.services.task_service import TaskService
 
 router = APIRouter(prefix="/tasks", tags=["Tasks"])
@@ -28,7 +29,9 @@ def list_tasks(
 @router.post("", response_model=TaskResponse, status_code=status.HTTP_201_CREATED)
 def create_task(task_in: TaskCreate, db: Session = Depends(get_database)):
     """Create a new task."""
-    return TaskService.create_task(db=db, task_in=task_in)
+    task = TaskService.create_task(db=db, task_in=task_in)
+    TaskService.notify_devices(db, mqtt_service)
+    return task
 
 
 @router.get("/{task_id}", response_model=TaskResponse)
@@ -46,6 +49,7 @@ def update_task(task_id: int, task_in: TaskUpdate, db: Session = Depends(get_dat
     task = TaskService.update_task(db=db, task_id=task_id, task_in=task_in)
     if not task:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
+    TaskService.notify_devices(db, mqtt_service)
     return task
 
 
@@ -55,4 +59,5 @@ def delete_task(task_id: int, db: Session = Depends(get_database)):
     deleted = TaskService.delete_task(db=db, task_id=task_id)
     if not deleted:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
+    TaskService.notify_devices(db, mqtt_service)
     return None

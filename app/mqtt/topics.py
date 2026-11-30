@@ -24,3 +24,7 @@ TOPIC_COMMANDS = "dove/devices/{device_id}/commands"
 # Presence (user in front of the device) and privacy mode (DND). Privacy is retained, QoS 1.
 TOPIC_PRESENCE_SUB = "dove/devices/+/presence"
 TOPIC_PRIVACY_SUB = "dove/devices/+/privacy"
+
+# Device taps/gestures (informational only, never scored) and device asking for its task list.
+TOPIC_TOUCH_SUB = "dove/devices/+/touch"
+TOPIC_TASKS_REQUEST_SUB = "dove/devices/+/tasks/request"
