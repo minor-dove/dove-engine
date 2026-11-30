@@ -77,8 +77,10 @@ def test_vad_keeps_quiet_sentence_tail_with_hysteresis():
 
 # ---- TTS provider selection / fallback ------------------------------------------------------------------
 
-def _tts_env(monkeypatch, provider="auto", gemini=True, groq=True):
+def _tts_env(monkeypatch, provider="auto", gemini=True, groq=True, edge=False):
     from app.services import speech_service as sp
+    monkeypatch.setattr(sp, "edge_available", lambda: edge)
+    sp._provider_blocked_until.clear()
     monkeypatch.setattr(sp.settings, "TTS_PROVIDER", provider)
     monkeypatch.setattr(sp.settings, "GEMINI_API_KEY", "k" if gemini else None)
     monkeypatch.setattr(sp.settings, "GROQ_API_KEY", "gsk_real" if groq else None)
@@ -87,22 +89,27 @@ def _tts_env(monkeypatch, provider="auto", gemini=True, groq=True):
 
 def test_tts_order(monkeypatch):
     sp = _tts_env(monkeypatch)
-    assert sp.tts_order() == ["gemini", "groq"]
-    sp = _tts_env(monkeypatch, provider="groq")
-    assert sp.tts_order() == ["groq"]                      # explicit provider: only that one
-    sp = _tts_env(monkeypatch, gemini=False)
-    assert sp.tts_order() == ["groq"]
+    assert sp.tts_order() == ["gemini", "groq"]            # edge not installed -> skipped
+    sp = _tts_env(monkeypatch, edge=True)
+    assert sp.tts_order() == ["edge", "gemini", "groq"]    # auto: free no-key voice first
+    sp = _tts_env(monkeypatch, provider="groq", edge=True)
+    assert sp.tts_order() == ["groq", "edge", "gemini"]    # named provider leads, the rest are fallbacks
+    monkeypatch.setattr(sp.settings, "TTS_FALLBACK", False)
+    assert sp.tts_order() == ["groq"]                      # chain disabled: only that one
+    monkeypatch.setattr(sp.settings, "TTS_FALLBACK", True)
     sp = _tts_env(monkeypatch, gemini=False, groq=False)
     assert sp.tts_order() == [] and sp.synthesize("hello") is None
 
 
 def test_tts_falls_back_when_first_provider_fails(monkeypatch):
-    sp = _tts_env(monkeypatch)
+    sp = _tts_env(monkeypatch, edge=True)
+    monkeypatch.setattr(sp, "_synthesize_edge", lambda t: None)            # e.g. offline
     monkeypatch.setattr(sp, "_synthesize_gemini", lambda t: None)          # e.g. 429
     tone = _sine(300, 16000, amp=1000)
     monkeypatch.setattr(sp, "_synthesize_groq", lambda t: tone)
     pcm, rate = sp.synthesize("hello")
     assert rate == 16000 and len(pcm) == len(tone) and rms(pcm) > rms(tone)   # normalised
+    assert sp._provider_blocked_until["edge"] > sp.time.monotonic()           # failing providers cool down
 
 
 def test_gemini_tts_parses_inline_audio(monkeypatch):
@@ -118,18 +125,17 @@ def test_gemini_tts_parses_inline_audio(monkeypatch):
         seen["url"], seen["key"] = str(req.url), req.headers.get("x-goog-api-key")
         return httpx.Response(200, json=body)
 
-    real = httpx.Client
-    monkeypatch.setattr(sp.httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(sp.http_pool, "get", lambda name="default": client)
     out = sp._synthesize_gemini("hello there")
     assert seen["key"] == "k" and "flash-lite-tts:generateContent" in seen["url"]
     assert abs(len(out) // 2 - 8000) <= 2                       # 24 kHz -> 16 kHz
 
 
-def test_explicit_provider_means_only_that_provider(monkeypatch):
-    sp = _tts_env(monkeypatch, provider="gemini")          # both keys present, owner chose gemini: never call groq
+def test_fallback_disabled_means_only_named_provider(monkeypatch):
+    sp = _tts_env(monkeypatch, provider="gemini")
+    monkeypatch.setattr(sp.settings, "TTS_FALLBACK", False)
     assert sp.tts_order() == ["gemini"]
-    monkeypatch.setattr(sp.settings, "STT_PROVIDER", "gemini")
-    assert sp._order(sp.settings.STT_PROVIDER) == ["gemini"]
     monkeypatch.setattr(sp, "_synthesize_gemini", lambda t: None)
     monkeypatch.setattr(sp, "_synthesize_groq", lambda t: (_ for _ in ()).throw(AssertionError("groq called")))
     assert sp.synthesize("hello") is None
@@ -144,8 +150,8 @@ def test_gemini_stt_silence_marker_and_text(monkeypatch):
     def handler(req):
         return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": next(replies)}]}}]})
 
-    real = httpx.Client
-    monkeypatch.setattr(sp.httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(sp.http_pool, "get", lambda name="default": client)
     pcm = _sine(300, 16000, secs=2.0)
     assert sp.transcribe(pcm, 16000) is None
     assert sp.transcribe(pcm, 16000) == "I felt okay this morning"
@@ -176,8 +182,8 @@ def test_tts_rotates_models_when_one_is_out_of_daily_quota(monkeypatch):
         return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"inlineData": {
             "mimeType": "audio/L16;codec=pcm;rate=24000", "data": base64.b64encode(raw).decode()}}]}}]})
 
-    real = httpx.Client
-    monkeypatch.setattr(sp.httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(sp.http_pool, "get", lambda name="default": client)
     assert sp._synthesize_gemini("hi") is not None
     assert calls == ["model-a", "model-b"]
     assert sp._tts_blocked_until["model-a"] > sp.time.monotonic() + 20000     # blocked until the daily reset
@@ -198,3 +204,44 @@ def test_shape_utterance_fades_and_ends_in_silence():
     tail_fade = [abs(x) for x in a[len(pcm) // 2 - 1440: len(pcm) // 2]]
     assert max(tail_fade[-100:]) < max(tail_fade[:100])
     assert len(out) == len(pcm) + 2 * 4000
+
+
+def test_gemini_wav_with_trailing_c2pa_chunk_is_not_played_as_audio(monkeypatch):
+    """Regression for the 'buzz after every utterance': Gemini returns audio/wav = RIFF header + data chunk +
+    a ~7.6 kB C2PA metadata chunk. Treating that as raw PCM plays the header as a click and the C2PA blob as
+    loud noise at the end."""
+    import base64
+    import struct
+    import httpx
+    sp = _tts_env(monkeypatch, provider="gemini")
+    sp._tts_blocked_until.clear()
+    speech = _sine(300, 24000, secs=0.5, amp=6000)
+    junk = bytes([0x7F, 0x55] * 3828)                       # loud garbage = the metadata blob
+    fmt = struct.pack("<HHIIHH", 1, 1, 24000, 48000, 2, 16)
+    wav = (b"RIFF" + struct.pack("<I", 4 + 8 + 16 + 8 + len(speech) + 8 + len(junk)) + b"WAVE"
+           + b"fmt " + struct.pack("<I", 16) + fmt + b"data" + struct.pack("<I", len(speech)) + speech
+           + b"C2PA" + struct.pack("<I", len(junk)) + junk)
+    body = {"candidates": [{"content": {"parts": [{"inlineData": {
+        "mimeType": "audio/wav", "data": base64.b64encode(wav).decode()}}]}}]}
+    client = httpx.Client(transport=httpx.MockTransport(lambda req: httpx.Response(200, json=body)))
+    monkeypatch.setattr(sp.http_pool, "get", lambda name="default": client)
+    out = sp._synthesize_gemini("hello")
+    assert abs(len(out) // 2 - int(len(speech) / 2 * 16000 / 24000)) <= 2        # exactly the speech, nothing else
+    from app.voice.audio import parse_audio, shape_utterance
+    pcm, rate = parse_audio(wav)
+    assert rate == 24000 and pcm == speech
+    a = array("h"); a.frombytes(shape_utterance(out, 16000))
+    assert a[0] == 0 and a[-1] == 0 and all(x == 0 for x in a[-16000 // 4:])
+
+
+def test_shape_utterance_removes_dc_and_trims_trailing_noise():
+    from app.voice.audio import shape_utterance
+    speech = _sine(300, 16000, secs=0.5, amp=8000)
+    a = array("h"); a.frombytes(speech)
+    hiss = array("h", ((i * 7919) % 41 - 20 for i in range(16000)))                  # 1 s of quiet noise
+    biased = array("h", (x + 3000 for x in (a + hiss))).tobytes()                    # constant DC on everything
+    out = array("h"); out.frombytes(shape_utterance(biased, 16000))
+    body = out[: 16000 // 2]
+    assert abs(sum(body) / len(body)) < 200                 # DC gone
+    assert len(out) < len(a) + 16000 * 0.5                  # the 1 s hiss tail was trimmed (only ~40 ms kept + 250 ms silence)
+    assert out[-1] == 0

@@ -44,7 +44,7 @@ class Settings(BaseSettings):
     GEMINI_TTS_VOICE: str = "Kore"
     STT_PROVIDER: str = "auto"                  # speech-to-text: auto = gemini when GEMINI_API_KEY is set, else groq
     GEMINI_STT_MODEL: str = "gemini-3.1-flash-lite"   # audio-capable model used for transcription
-    TTS_PROVIDER: str = "auto"                  # auto = gemini when GEMINI_API_KEY is set, else groq; falls back to the other on failure
+    TTS_PROVIDER: str = "auto"                  # preferred TTS: auto|edge|gemini|groq (see voice pipeline v2 below)
     GEMINI_MODEL: str = "gemini-3.5-flash-lite"   # fast, cheap tier (2.5-flash-lite is closed to new users); set GEMINI_MODEL to try another
     GROQ_API_KEY: Optional[str] = None
     GROQ_MODEL: str = "qwen/qwen3.8-27b"
@@ -57,13 +57,26 @@ class Settings(BaseSettings):
     GROQ_STT_MODEL: str = "whisper-large-v3-turbo"
     GROQ_TTS_MODEL: str = "canopylabs/orpheus-v1-english"
     GROQ_TTS_VOICE: str = "autumn"
-    VOICE_SEND_PACE: float = 2.0               # TTS streamed at N x realtime (0 = as fast as possible)
+    VOICE_SEND_PACE: float = 4.0               # TTS streamed at N x realtime (device applies TCP backpressure) (0 = as fast as possible)
     VOICE_FALLBACK_SPEED: float = 1.0          # text-only mouth timing speed-up (tests use a large value)
-    VOICE_SILENCE_MS: int = 1100               # end of utterance after this much silence
+    VOICE_SILENCE_MS: int = 750                # end of utterance after this much silence (was 1100)
     VOICE_NO_SPEECH_TIMEOUT_S: float = 10.0
     VOICE_MAX_UTTERANCE_S: float = 20.0
     VOICE_VAD_MIN_RMS: int = 350               # int16 RMS floor for 'speech'
     VOICE_MAX_MISSES: int = 3                  # silent answers before the session is abandoned
+    # --- voice pipeline v2 ---
+    # TTS chain: the named provider is tried first, the rest follow (edge -> gemini -> groq -> text-only).
+    # "auto" = edge, gemini, groq. Values: auto | edge | gemini | groq.
+    EDGE_TTS_VOICE: str = "en-US-AvaNeural"    # warm, friendly US female; alternatives: en-US-AnaNeural (child-like), en-US-JennyNeural
+    EDGE_TTS_RATE: str = "+6%"
+    EDGE_TTS_PITCH: str = "+4Hz"
+    TTS_TIMEOUT_S: float = 8.0                 # per provider attempt, then the next provider is tried
+    TTS_FALLBACK: bool = True                  # False = only the named provider (no chain)
+    VOICE_TTS_MAX_CHUNKS: int = 4              # reply is split into at most this many back-to-back utterances
+    VOICE_FIRST_CHUNK_MIN_CHARS: int = 24      # tiny first sentences are merged so the first utterance isn't choppy
+    LLM_TIMEOUT_SECONDS: float = 8.0           # text LLM calls (spoken turns must not stall); then the other provider
+    LLM_FALLBACK: bool = True                  # fall back groq <-> gemini when the primary fails
+    STT_TIMEOUT_S: float = 8.0
 
     # Long-term Memory & RAG settings
     EMBEDDING_PROVIDER: str = "local"
