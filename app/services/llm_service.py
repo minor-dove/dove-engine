@@ -134,6 +134,15 @@ def _groq_call(payload: Dict, retry_429: bool = False) -> Optional[str]:
                     return content
             logger.warning("llm event=empty provider=groq")
             return None
+        if r.status_code == 400:   # json mode rejected the output: the text is often still valid JSON
+            try:
+                err = r.json().get("error") or {}
+            except ValueError:
+                err = {}
+            fg = (err.get("failed_generation") or "").strip()
+            if err.get("code") == "json_validate_failed" and fg:
+                logger.warning("llm event=salvage provider=groq chars=%d", len(fg))
+                return fg      # callers run _extract_json; if it is not JSON they fall back as usual
         logger.warning("llm event=error provider=groq status=%s", r.status_code)
     except Exception as e:
         logger.error("llm event=failed provider=groq err=%s ms=%d", type(e).__name__, (time.monotonic() - t0) * 1000)

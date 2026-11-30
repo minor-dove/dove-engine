@@ -27,6 +27,7 @@ class ChatRunner(VoiceSessionRunner):
     def __init__(self, *a, **kw):
         super().__init__(*a, **kw)
         self._face: Optional[str] = None
+        self.mode = "chat"          # so structured logs (VoiceSessionRunner.log) say mode=chat
 
     async def _set_face(self, face: Optional[str]) -> None:
         if face and face != self._face:
