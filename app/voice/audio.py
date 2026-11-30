@@ -84,15 +84,79 @@ def normalize_speech(pcm: bytes, target_rms: float = 4500.0, max_gain: float = 6
     return out.tobytes()
 
 
+def parse_audio(data: bytes, default_rate: int = 24000) -> Tuple[bytes, int]:
+    """Provider audio -> (mono PCM16, rate). Gemini TTS answers with a *WAV container* (mime 'audio/wav'; older
+    models returned bare L16). The WAV is parsed chunk by chunk: only the 'fmt ' and 'data' chunks are used,
+    so trailing metadata chunks (Gemini appends a ~7.6 kB 'C2PA' content-credentials blob) and headers are
+    never played as audio. Anything that is not RIFF is treated as raw PCM16 at default_rate."""
+    if data[:4] != b"RIFF" or data[8:12] != b"WAVE":
+        return data[: len(data) // 2 * 2], default_rate
+    rate, ch, bits = default_rate, 1, 16
+    pcm = b""
+    i = 12
+    while i + 8 <= len(data):
+        cid, size = data[i:i + 4], struct.unpack("<I", data[i + 4:i + 8])[0]
+        body = i + 8
+        if cid == b"fmt " and size >= 16:
+            _fmt, ch, rate, _br, _ba, bits = struct.unpack("<HHIIHH", data[body:body + 16])
+        elif cid == b"data":
+            end = min(body + size, len(data))     # streamed WAVs may declare 0 / 0xFFFFFFFF
+            pcm = data[body:end] if size not in (0, 0xFFFFFFFF) else data[body:]
+            break
+        i = body + size + (size & 1)
+    if bits != 16:
+        raise ValueError("only 16-bit WAV supported")
+    pcm = pcm[: len(pcm) // 2 * 2]
+    if ch > 1:
+        a = array("h")
+        a.frombytes(pcm[: len(pcm) // (2 * ch) * 2 * ch])
+        pcm = array("h", (sum(a[k:k + ch]) // ch for k in range(0, len(a), ch))).tobytes()
+    return pcm, rate
+
+
+def remove_dc(a: array) -> None:
+    """Subtract the mean in place (a DC offset turns the fade-out into a step and makes the amp thump)."""
+    if not a:
+        return
+    m = int(sum(a) / len(a))
+    if m:
+        for i in range(len(a)):
+            v = a[i] - m
+            a[i] = -32768 if v < -32768 else 32767 if v > 32767 else v
+
+
+def trim_quiet_edges(a: array, rate: int, thresh: float = 90.0, keep_ms: int = 40, win_ms: int = 10) -> array:
+    """Drop near-silent lead-in / trailing noise (breaths, codec noise floor) but keep a little padding."""
+    w = max(1, rate * win_ms // 1000)
+    n = len(a)
+    if n < 4 * w:
+        return a
+
+    def loud(k: int) -> bool:
+        seg = a[k:k + w]
+        return math.sqrt(sum(x * x for x in seg) / len(seg)) > thresh
+
+    lo = 0
+    while lo + w < n and not loud(lo):
+        lo += w
+    hi = n - w
+    while hi > lo and not loud(hi):
+        hi -= w
+    keep = rate * keep_ms // 1000
+    return a[max(0, lo - keep): min(n, hi + w + keep)]
+
+
 def shape_utterance(pcm: bytes, rate: int, fade_in_ms: int = 15, fade_out_ms: int = 90,
                     tail_ms: int = 250) -> bytes:
-    """Make a synthesized utterance safe for a small class-D amp: fade in/out (no click at the edges) and end
-    on real silence so the device never cuts the speaker off in the middle of a waveform (that is the
-    'scratch' you hear at the end of a sentence)."""
+    """Make a synthesized utterance safe for a small class-D amp: remove DC, trim trailing noise, fade in/out
+    (no click at the edges) and end on real silence (exact zero samples) so the device never cuts the speaker
+    off in the middle of a waveform."""
     if not pcm:
         return pcm
     a = array("h")
     a.frombytes(pcm[: len(pcm) // 2 * 2])
+    remove_dc(a)
+    a = trim_quiet_edges(a, rate)
     n_in = min(len(a) // 2, rate * fade_in_ms // 1000)
     n_out = min(len(a) // 2, rate * fade_out_ms // 1000)
     for i in range(n_in):
