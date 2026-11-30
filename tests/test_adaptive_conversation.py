@@ -276,8 +276,9 @@ def test_repeat_request_repeats_the_question_and_changes_nothing(db_session, moc
 def _mock_gemini(monkeypatch, handler):
     import httpx
     from app.services import llm_service as L
-    real = httpx.Client
-    monkeypatch.setattr(L.httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(L.http_pool, "get", lambda name="default": client)
+    monkeypatch.setattr(L.settings, "GROQ_API_KEY", None)
     monkeypatch.setattr(L.settings, "GEMINI_API_KEY", "test-key")
     monkeypatch.setattr(L.settings, "LLM_PROVIDER", "auto")
 
