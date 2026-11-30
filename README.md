@@ -174,6 +174,23 @@ Dev auth is off: use a trusted network only. In Docker the **worker** consumes M
 
 ---
 
+## 6b. Voice pipeline (WebSocket `/ws/audio/{device_id}`)
+
+Frames are documented in `app/voice/runner.py`. Highlights: `hello.mode` = `stress` (default) or `chat`; after
+`stop_listen` the server sends `{"type":"thinking"}`; replies are spoken as consecutive
+`speak_start .. speak_end` utterances (first sentence first, the device must `speak_done` each);
+`{"type":"face","emotion":..}` may be sent any time; `session_end` carries `mode`.
+
+| Stage | Provider chain (automatic fallback, then text-only) |
+|---|---|
+| TTS | `edge-tts` (free, no key, `EDGE_TTS_VOICE`) -> Gemini TTS -> Groq Orpheus |
+| STT | Groq `whisper-large-v3-turbo` -> Gemini |
+| LLM | `LLM_PROVIDER` (Groq default) -> the other one, `LLM_TIMEOUT_SECONDS` each |
+
+Audio is always sent as PCM16 mono 16 kHz (the device plays at its own fixed rate and ignores
+`speak_start.sample_rate`). Every stage logs `voice device=.. session=.. mode=.. event=.. ms=..`
+(`turn_timing` = stt / llm / stop-to-first-sound). Env vars: see `.env.example`.
+
 ## 7. MQTT Hardware Topic Conventions
 
 | Topic | Direction | Description |
