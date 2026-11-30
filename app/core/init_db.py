@@ -82,6 +82,8 @@ _ADDED_COLUMNS = {
         ("followups_used", "INTEGER NOT NULL DEFAULT 0"),
         ("awaiting_followup", "BOOLEAN NOT NULL DEFAULT FALSE"),
         ("summary", "TEXT"),
+        ("is_test", "BOOLEAN NOT NULL DEFAULT FALSE"),
+        ("consent", "VARCHAR(10) NOT NULL DEFAULT 'yes'"),   # old rows never had the opening question
     ],
 }
 

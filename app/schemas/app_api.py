@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 class SessionSummary(BaseModel):
     session_id: str
     device_id: str
-    status: str = Field(description="active | completed | incomplete | aborted")
+    status: str = Field(description="active | completed | incomplete | aborted | declined")
     local_date: date
     started_at: datetime
     ended_at: Optional[datetime] = None
@@ -23,6 +23,7 @@ class SessionSummary(BaseModel):
     summary: Optional[str] = Field(default=None, description="One-line recap written after the session")
     preview: Optional[str] = Field(default=None, description="First thing Dove said, for list previews")
     message_count: int
+    is_test: bool = Field(default=False, description="Examiner-demo session; excluded from day scores and trends")
 
 
 class SessionListResponse(BaseModel):

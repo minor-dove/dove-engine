@@ -123,8 +123,8 @@ def test_full_day_reaches_three_sessions(db_session):
         started = StressPlanner.run(db_session, now=n)
         if started:
             s = db_session.query(StressSession).filter_by(status="active").one()
-            for _ in range(5):
-                StressService.submit_answer(db_session, s.id, "sometimes")
+            for a in ["yes"] + ["sometimes"] * 4:
+                StressService.submit_answer(db_session, s.id, a)
             s.ended_at = n  # finish "now" in simulated time
             db_session.commit()
             done += 1

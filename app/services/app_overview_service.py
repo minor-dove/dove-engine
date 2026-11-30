@@ -46,7 +46,7 @@ def _summary(db: Session, s: StressSession) -> Dict[str, Any]:
         "started_at": s.started_at, "ended_at": s.ended_at, "daypart": s.daypart, "score": s.score,
         "band": band_for(s.score) if s.score is not None else None,
         "answered": len(s.responses), "total": len(plan), "summary": s.summary,
-        "preview": first, "message_count": count,
+        "preview": first, "message_count": count, "is_test": bool(s.is_test),
     }
 
 
@@ -96,7 +96,7 @@ class AppOverviewService:
     def _range_scores(db: Session, device_id: str, start: date, end: date) -> Dict[date, List[float]]:
         rows = db.query(StressSession.local_date, StressSession.score).filter(
             StressSession.device_id == device_id, StressSession.status == "completed",
-            StressSession.score.isnot(None), StressSession.local_date >= start,
+            StressSession.score.isnot(None), StressSession.is_test.is_(False), StressSession.local_date >= start,
             StressSession.local_date <= end).all()
         out: Dict[date, List[float]] = defaultdict(list)
         for d, sc in rows:
@@ -139,7 +139,7 @@ class AppOverviewService:
         st = db.query(DeviceState).filter(DeviceState.device_id == device_id).first()
         completed = db.query(StressSession).filter(
             StressSession.device_id == device_id, StressSession.local_date == today,
-            StressSession.status == "completed").count()
+            StressSession.status == "completed", StressSession.is_test.is_(False)).count()
         active = db.query(StressSession).filter(
             StressSession.device_id == device_id, StressSession.status == "active").first()
 

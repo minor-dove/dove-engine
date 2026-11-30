@@ -88,6 +88,7 @@ class Settings(BaseSettings):
     STRESS_FOLLOWUP_MIN_WORDS: int = 8         # only follow up when the answer had this much to react to
     STRESS_PRESENCE_SETTLE_SECONDS: int = 60   # user must be present this long first
     STRESS_SESSION_TIMEOUT_MINUTES: int = 10   # idle active session is closed
+    STRESS_TURN_TIMEOUT_S: float = 3.0         # max wait for the single per-turn LLM call, then a pre-written line is spoken
 
     # Mood ingestion settings
     MOOD_MAX_EVENT_GAP_SECONDS: int = 150  # 2.5 minutes between events (device posts every 60s)
