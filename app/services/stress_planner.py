@@ -100,9 +100,10 @@ class StressPlanner:
         now_local = now.astimezone(tz)
         today = now_local.date()
 
-        todays = db.query(StressSession).filter(
+        all_today = db.query(StressSession).filter(
             StressSession.device_id == device_id, StressSession.local_date == today
         ).order_by(StressSession.started_at).all()
+        todays = [x for x in all_today if not x.is_test]   # test sessions never count toward target / retry / gap
         completed_ends = [ensure_utc(x.ended_at).astimezone(tz) for x in todays
                           if x.status == "completed" and x.ended_at]
         last = todays[-1] if todays else None
@@ -113,7 +114,7 @@ class StressPlanner:
             completed_ends=completed_ends,
             last_attempt_at=ensure_utc(last.started_at).astimezone(tz) if last else None,
             last_attempt_completed=bool(last and last.status == "completed"),
-            has_active=any(x.status == "active" for x in todays),
+            has_active=any(x.status == "active" for x in all_today),
             privacy_on=DeviceStateService.is_privacy_on(db, device_id),
             present_seconds=DeviceStateService.present_for_seconds(db, device_id, now),
             quiet=quiet,

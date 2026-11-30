@@ -12,6 +12,7 @@ from app.models.device import Device
 from app.models.stress import StressSession
 from app.schemas.app_api import DayHistoryResponse, SessionListResponse, SessionTranscriptResponse
 from app.services.app_overview_service import AppOverviewService
+from app.services.device_state_service import DeviceStateService
 from app.services.profile_service import ProfileService
 from app.services.stress_service import StressService
 
@@ -34,7 +35,7 @@ def _publisher():
 @router.get("/sessions", response_model=SessionListResponse)
 def list_sessions(device_id: str = DEFAULT_DEVICE, limit: int = Query(default=50, ge=1, le=200),
                   offset: int = Query(default=0, ge=0), day: Optional[date] = None,
-                  status: Optional[str] = Query(default=None, pattern="^(active|completed|incomplete|aborted)$"),
+                  status: Optional[str] = Query(default=None, pattern="^(active|completed|incomplete|aborted|declined)$"),
                   db: Session = Depends(get_database)):
     """Check-in history (newest first) with per-session score. Perceived stress, not a diagnosis."""
     return AppOverviewService.list_sessions(db, device_id, limit=limit, offset=offset, day=day, status=status)
@@ -52,6 +53,17 @@ def start_session(body: StartRequest, db: Session = Depends(get_database)) -> Di
     if not db.query(Device).filter(Device.id == body.device_id).first():
         raise HTTPException(status_code=404, detail="Device not registered (POST /api/v1/devices first)")
     return StressService.start_session(db, body.device_id, mqtt_publisher=_publisher())
+
+
+@router.post("/sessions/test", status_code=201)
+def start_test_session(body: StartRequest, db: Session = Depends(get_database)) -> Dict[str, Any]:
+    """Examiner demo: start a full REAL check-in right now. Bypasses the planner (schedule, daily target, gap)
+    but not privacy mode (409). Marked is_test: never counted in day scores, trends, planner or learning."""
+    if not db.query(Device).filter(Device.id == body.device_id).first():
+        raise HTTPException(status_code=404, detail="Device not registered (POST /api/v1/devices first)")
+    if DeviceStateService.is_privacy_on(db, body.device_id):
+        raise HTTPException(status_code=409, detail="Privacy mode is on: the device is not listening")
+    return StressService.start_session(db, body.device_id, mqtt_publisher=_publisher(), is_test=True)
 
 
 @router.post("/sessions/{session_id}/answer")

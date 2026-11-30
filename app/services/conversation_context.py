@@ -54,7 +54,7 @@ def build_context(db: Session, device_id: str, now: Optional[datetime] = None,
     today = local.date()
     q = db.query(StressSession).filter(
         StressSession.device_id == device_id, StressSession.local_date == today,
-        StressSession.status.in_(("completed", "incomplete")))
+        StressSession.status.in_(("completed", "incomplete")), StressSession.is_test.is_(False))
     if exclude_session_id:
         q = q.filter(StressSession.id != exclude_session_id)
     earlier: List[StressSession] = q.order_by(StressSession.started_at).all()
@@ -77,6 +77,7 @@ def build_context(db: Session, device_id: str, now: Optional[datetime] = None,
     return {
         "local_time": local.strftime("%H:%M"),
         "weekday": local.strftime("%A"),
+        "date": local.date().isoformat(),
         "is_weekend": local.weekday() >= 5,
         "daypart": daypart,
         "time_label": time_label(local.hour),
@@ -90,7 +91,7 @@ def build_context(db: Session, device_id: str, now: Optional[datetime] = None,
 
 
 def render_context(ctx: Dict[str, Any]) -> str:
-    lines = [f"It is {ctx['weekday']} {ctx['local_time']} ({ctx['time_label']}; "
+    lines = [f"It is {ctx['weekday']} {ctx['date']} {ctx['local_time']} ({ctx['time_label']}; "
              f"{'weekend' if ctx['is_weekend'] else 'weekday'}) for the user.",
              f"This is check-in number {ctx['session_number_today']} today. "
              f"The questions are about the time window: \"{ctx['window']}\"."]
