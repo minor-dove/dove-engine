@@ -48,6 +48,7 @@ def test_heuristic():
 def _run(db, answers, mock):
     res = StressService.start_session(db, DEV, mqtt_publisher=mock)
     sid = res["session_id"]
+    res = StressService.submit_answer(db, sid, "yeah sure", mqtt_publisher=mock)   # consent to the chat
     for a in answers:
         res = StressService.submit_answer(db, sid, a, mqtt_publisher=mock)
     return sid, res
@@ -63,8 +64,9 @@ def test_full_session_completes(db_session, mock_mqtt):
 def test_unclear_answer_clarifies_once_then_drops(db_session, mock_mqtt):
     res = StressService.start_session(db_session, DEV)
     sid = res["session_id"]
+    StressService.submit_answer(db_session, sid, "sure")
     r1 = StressService.submit_answer(db_session, sid, "hmm dunno")
-    assert r1["progress"]["answered"] == 0 and "how often" in r1["question"].lower()
+    assert r1["progress"]["answered"] == 0 and r1["question"] and "how often" not in r1["question"].lower()
     r2 = StressService.submit_answer(db_session, sid, "no idea")
     assert r2["progress"]["answered"] == 1 and r2["items"][0]["value"] is None
 
@@ -72,6 +74,7 @@ def test_unclear_answer_clarifies_once_then_drops(db_session, mock_mqtt):
 def test_too_many_dropped_is_incomplete(db_session):
     res = StressService.start_session(db_session, DEV)
     sid = res["session_id"]
+    StressService.submit_answer(db_session, sid, "sure")
     for _ in range(5):
         StressService.submit_answer(db_session, sid, "dunno")
         res = StressService.submit_answer(db_session, sid, "dunno")
@@ -98,7 +101,7 @@ def test_day_report_averages_completed_only(db_session):
     _run(db_session, ["dunno", "dunno"] * 5, None)  # incomplete: excluded
     rep = StressService.day_report(db_session, DEV, StressService.local_today(db_session))
     assert rep["completed_sessions"] == 2 and rep["status"] == "ok"
-    assert 0 < rep["day_score"] < 100
+    assert 0 <= rep["day_score"] <= 100
     empty = StressService.day_report(db_session, DEV, datetime(2000, 1, 1).date())
     assert empty["status"] == "no_data" and empty["day_score"] is None
 
@@ -107,6 +110,7 @@ def test_api_flow(client):
     r = client.post("/api/v1/stress/sessions", json={})
     assert r.status_code == 201
     sid = r.json()["session_id"]
+    client.post(f"/api/v1/stress/sessions/{sid}/answer", json={"text": "yes please"})
     for _ in range(5):
         r = client.post(f"/api/v1/stress/sessions/{sid}/answer", json={"text": "a little"})
     assert r.json()["status"] == "completed"

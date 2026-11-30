@@ -20,6 +20,7 @@ def offline_llm(monkeypatch):
 
 def _complete(db, answer="a little"):
     sid = StressService.start_session(db, DEV)["session_id"]
+    StressService.submit_answer(db, sid, "yes")
     for _ in range(5):
         StressService.submit_answer(db, sid, answer)
     return sid

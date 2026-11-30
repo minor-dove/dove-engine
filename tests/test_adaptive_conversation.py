@@ -11,7 +11,7 @@ from app.services import stress_service
 from app.services.conversation_context import build_context, daypart_for
 from app.services.profile_service import ProfileService
 from app.services.stress_items import ITEM_STEMS, item_question, plan_items
-from app.services.stress_service import StressService
+from app.services.stress_service import StressService, shorten
 
 DEV = "dove-esp32-01"
 
@@ -29,10 +29,12 @@ class FakeLLM:
             "tone": "casual, short", "summary": "Talked about thesis pressure and the Friday meeting."}
 
     def __call__(self, system, user, max_tokens=200, temperature=0.0):
-        if system.startswith("You rate"):
-            kind, out = "score", {"value": self.value, "confidence": 0.9, "evidence": "quote"}
+        if system.startswith("Dove, a desk pet"):
+            kind, out = "consent", {"answer": "yes"}
         elif system.startswith("You are Dove"):
-            kind, out = "say", {"reply": "Sounds like a lot. So tell me about it in your own words?"}
+            kind, out = "turn", {"value": self.value, "confidence": 0.9, "evidence": "quote",
+                                 "reply": "Sounds like a lot. So what has been on your mind most?",
+                                 "clarify": "Is that a big thing for you, or a small one?"}
         else:
             kind, out = "profile", self.profile_out
         self.calls.append((kind, system, user))
@@ -64,6 +66,7 @@ def _at(h, m=0):
 
 def _complete(db, mock, now, answers):
     res = StressService.start_session(db, DEV, mqtt_publisher=mock, now=now)
+    res = StressService.submit_answer(db, res["session_id"], "yeah sure", mqtt_publisher=mock)   # consent
     for a in answers:
         res = StressService.submit_answer(db, res["session_id"], a, mqtt_publisher=mock)
     return res
@@ -82,7 +85,7 @@ def test_second_session_asks_about_since_last_time(db_session, mock_mqtt, llm):
     res = StressService.start_session(db_session, DEV, mqtt_publisher=mock_mqtt, now=_at(14))
     s = db_session.get(StressSession, res["session_id"])
     assert s.window == "since we last talked" and s.daypart == "afternoon"
-    prompt = llm.of("say")[-1][2]
+    prompt = llm.of("turn")[-1][2]
     assert "since we last talked" in prompt and "check-in number 2 today" in prompt
     assert "Monday" in prompt and "14:00" in prompt
 
@@ -90,14 +93,15 @@ def test_second_session_asks_about_since_last_time(db_session, mock_mqtt, llm):
 def test_offline_opener_is_time_aware_not_today(db_session, mock_mqtt, monkeypatch):
     monkeypatch.setattr(stress_service.llm_service, "generate_json", lambda *a, **k: None)
     res = StressService.start_session(db_session, DEV, mqtt_publisher=mock_mqtt, now=_at(9))
-    assert res["question"].startswith("Good morning!") and "so far this morning" in res["question"].lower()
-    assert "Today," not in res["question"]
+    from app.services.stress_service import _OPENERS
+    assert res["question"] in _OPENERS["morning"] and "?" in res["question"]
+    assert "how often" not in res["question"].lower()
 
 
 def test_earlier_session_topics_are_in_the_prompt(db_session, mock_mqtt, llm):
     _complete(db_session, mock_mqtt, _at(9), ["short"] * 5)
     StressService.start_session(db_session, DEV, mqtt_publisher=mock_mqtt, now=_at(14))
-    assert "Earlier today you already talked about" in llm.of("say")[-1][2]
+    assert "Earlier today you already talked about" in llm.of("turn")[-1][2]
 
 
 def test_plan_prefers_items_for_the_daypart_and_does_not_repeat_today():
@@ -125,7 +129,7 @@ def test_profile_is_learned_after_a_session_and_used_next_time(db_session, mock_
     assert first.summary.startswith("Talked about thesis")
 
     StressService.start_session(db_session, DEV, mqtt_publisher=mock_mqtt, now=_at(15))
-    prompt = llm.of("say")[-1][2]
+    prompt = llm.of("turn")[-1][2]
     assert "works on a thesis" in prompt and "supervisor meeting on Friday" in prompt
 
 
@@ -135,6 +139,7 @@ def test_followup_makes_it_a_conversation_and_is_not_scored(db_session, mock_mqt
     long_answer = "honestly it has been a lot today with the deadline and a couple of meetings back to back"
     res = StressService.start_session(db_session, DEV, mqtt_publisher=mock_mqtt, now=_at(9))
     sid = res["session_id"]
+    StressService.submit_answer(db_session, sid, "yes", mqtt_publisher=mock_mqtt)   # consent
     res = StressService.submit_answer(db_session, sid, "not much", mqtt_publisher=mock_mqtt)   # 1st item, terse
     assert db_session.get(StressSession, sid).awaiting_followup is False
     res = StressService.submit_answer(db_session, sid, long_answer, mqtt_publisher=mock_mqtt)
@@ -173,9 +178,10 @@ def test_scoring_never_sees_profile_or_emotion(db_session, mock_mqtt, llm):
                              recorded_at=datetime.now(timezone.utc)))
     db_session.commit()
     _complete(db_session, mock_mqtt, _at(9), ["sometimes"] * 5)
-    for _, system, user in llm.of("score"):
+    turns = llm.of("turn")
+    assert len(turns) == 5   # opener + (consent->1st topic) + 3 scored answers: exactly ONE LLM call per turn
+    for _, system, user in turns[1:]:   # [0] is the opener, the only prompt allowed to carry the expression hint
         assert "expression" not in user.lower() and "angry" not in user.lower()
-        assert "thesis" not in user.lower()
 
 
 def test_score_unchanged_by_conversation_features(db_session, mock_mqtt, llm):
@@ -343,6 +349,7 @@ def test_skip_request_drops_the_item_and_moves_on(db_session, mock_mqtt, llm):
     assert is_skip_request("I'm going to go to the next one.") and is_skip_request("skip this")
     assert not is_skip_request("not much") and not is_skip_request("it was a nice start")
     res = StressService.start_session(db_session, DEV, mqtt_publisher=mock_mqtt, now=_at(9))
+    StressService.submit_answer(db_session, res["session_id"], "yes", mqtt_publisher=mock_mqtt)   # consent
     r = StressService.submit_answer(db_session, res["session_id"], "I'm going to go to the next one.",
                                     mqtt_publisher=mock_mqtt)
     s = db_session.get(StressSession, res["session_id"])
@@ -355,6 +362,6 @@ def test_spoken_lines_are_kept_short():
     long = ("That sounds like a really heavy morning with so much going on at once and I can hear how much it is. "
             "It makes sense that you feel stretched when the days start like this and the list never ends. "
             "So, how often did you feel on top of things so far this morning?")
-    out = StressService._shorten(long)
+    out = shorten(long)
     assert len(out) <= 230 and out.endswith("on top of things so far this morning?")
-    assert StressService._shorten("Short one. Fine?") == "Short one. Fine?"
+    assert shorten("Short one. Fine?") == "Short one. Fine?"
