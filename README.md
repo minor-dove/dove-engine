@@ -236,3 +236,18 @@ aggregation in `app/services/app_overview_service.py`, tests in `tests/test_app_
 * **Privacy mode is read-only from the API.** It is set by the device button over MQTT (`privacy` topic); the app can display it but cannot change it.
 * Scores shown to users are *perceived stress* indicators from spoken answers only; responses carry a `disclaimer`.
 * History endpoints are pure reads: they never combine emotion data with scores.
+
+---
+
+## API spec (OpenAPI)
+
+The generated OpenAPI 3 spec is checked in at `docs/openapi.json` and `docs/openapi.yaml`.
+Live docs when the API is running: `/docs` (Swagger UI), `/redoc`, `/openapi.json`.
+
+Regenerate after changing routes or schemas (no DB/MQTT needed):
+
+```bash
+python scripts/export_openapi.py   # needs requirements.txt + pyyaml
+```
+
+Note: OpenAPI does not describe the WebSocket audio endpoint (`app/api/ws_audio.py`) or the MQTT topics (see `docs/03_MQTT_CONTRACT.md` in the workspace root).
