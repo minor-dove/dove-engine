@@ -187,3 +187,52 @@ def handle_incoming_privacy(topic: str, payload_bytes: bytes, mqtt_publisher: Op
         return {"status": "updated", "privacy": mode}
     finally:
         db.close()
+
+
+# ---------------------------------------------------------------- touch + tasks (Contract B)
+TOUCH_GESTURES = {"tap", "double", "triple", "hold", "long_hold", "tickle"}
+# in-memory counters {device_id: {gesture: n}}; informational pet stats only, NEVER a scoring input
+touch_stats: Dict[str, Dict[str, int]] = {}
+
+
+def handle_incoming_touch(topic: str, payload_bytes: bytes) -> Dict[str, Any]:
+    """dove/devices/{id}/touch  ->  {"gesture": "tap|double|triple|hold|long_hold|tickle", "ts": iso}"""
+    from app.core.security import inspect_payload_for_privacy_violation
+    device_id = _device_id_from_topic(topic)
+    try:
+        data = json.loads(payload_bytes.decode("utf-8"))
+        inspect_payload_for_privacy_violation(data)
+        gesture = str(data["gesture"])
+    except PrivacyViolationError as pve:
+        logger.critical(f"PRIVACY VIOLATION on topic {topic}: {pve}")
+        return {"status": "rejected", "reason": "privacy_violation"}
+    except Exception:
+        return {"status": "error", "reason": "invalid_payload"}
+    if gesture not in TOUCH_GESTURES:
+        return {"status": "ignored", "reason": "unknown_gesture"}
+    per = touch_stats.setdefault(device_id, {})
+    per[gesture] = per.get(gesture, 0) + 1
+    logger.info("touch: device=%s gesture=%s count=%d total=%d", device_id, gesture, per[gesture], sum(per.values()))
+    return {"status": "logged", "gesture": gesture, "count": per[gesture]}
+
+
+def handle_incoming_tasks_request(topic: str, payload_bytes: bytes, mqtt_publisher: Optional[Any] = None) -> Dict[str, Any]:
+    """dove/devices/{id}/tasks/request  ->  {"ts": iso}; replies with a `tasks_update` command."""
+    from app.core.security import inspect_payload_for_privacy_violation
+    from app.services.task_service import TaskService
+    device_id = _device_id_from_topic(topic)
+    try:
+        data = json.loads(payload_bytes.decode("utf-8") or "{}")
+        inspect_payload_for_privacy_violation(data)
+    except PrivacyViolationError as pve:
+        logger.critical(f"PRIVACY VIOLATION on topic {topic}: {pve}")
+        return {"status": "rejected", "reason": "privacy_violation"}
+    except Exception:
+        data = {}   # an empty/garbled request still deserves an answer
+    db = SessionLocal()
+    try:
+        sent = TaskService.notify_devices(db, mqtt_publisher, device_id=device_id)
+        logger.info("tasks: event=request device=%s delivered=%d", device_id, sent)
+        return {"status": "sent" if sent else "not_delivered"}
+    finally:
+        db.close()
