@@ -317,9 +317,14 @@ class StressService:
 
     @staticmethod
     def _pick(options: List[str], avoid: List[str], rng: random.Random) -> str:
-        banned = {_norm(a) for a in avoid}
-        fresh = [o for o in options if _norm(o) not in banned and not any(_norm(o) in b for b in banned if b)]
-        return rng.choice(fresh or options)
+        # avoid is newest-first. If every option was used recently, relax the oldest bans first so the
+        # most recent lines are still never repeated back-to-back.
+        for keep in range(len(avoid), 0, -1):
+            banned = {_norm(a) for a in avoid[:keep]}
+            fresh = [o for o in options if _norm(o) not in banned and not any(_norm(o) in b for b in banned if b)]
+            if fresh:
+                return rng.choice(fresh)
+        return rng.choice(options)
 
     @staticmethod
     def _rng(s: StressSession, salt: str = "") -> random.Random:
@@ -710,7 +715,8 @@ class StressService:
         if status == "declined" or score is not None:
             closing = closing_prefix or _CLOSERS[0]
         else:
-            closing = StressService._pick(_CLOSERS_INCOMPLETE, [], StressService._rng(s, "end"))
+            avoid = StressService._recent_lines(db, s.device_id, "closer", exclude=s.id)
+            closing = StressService._pick(_CLOSERS_INCOMPLETE, avoid, StressService._rng(s, "end"))
         if conv:
             db.add(ConversationMessage(session_id=conv.id, role="assistant", content=closing))
         db.commit()
