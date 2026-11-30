@@ -136,7 +136,7 @@ def test_silence_twice_abandons_session(db_session):
     dev = FakeDevice(answers=False)
     runner = make_runner(db_session, dev, fake_tts, lambda pcm, rate: "x")
     asyncio.run(runner.run())
-    assert dev.sent[-1] == {"type": "session_end", "score": None}
+    assert dev.sent[-1] == {"type": "session_end", "score": None, "mode": "stress"}
     assert db_session.query(StressSession).one().status == "aborted"
 
 
@@ -193,3 +193,98 @@ def test_websocket_endpoint(client, db_session, monkeypatch):
                 assert d["score"] is not None
                 break
         assert got > 0
+
+
+# ---------- voice pipeline v2 ----------
+def test_split_for_speech_first_chunk_is_short_and_capped():
+    from app.voice.runner import split_for_speech
+    assert split_for_speech("Hi!") == ["Hi!"]
+    long = "Okay. Thanks. Got it. Next one is about sleep, how did you sleep? Tell me more. And more. And even more here."
+    parts = split_for_speech(long, max_chunks=3)
+    assert len(parts) <= 3 and " ".join(parts).replace("  ", " ") == long
+    clause = split_for_speech("Over the past couple of days, how often have you felt on edge or unable to relax in the evenings?")
+    assert clause[0] == "Over the past couple of days," and len(clause) == 2
+
+
+def test_thinking_follows_stop_listen_and_session_end_has_mode(db_session):
+    StressService.start_session(db_session, DEV)
+    dev = FakeDevice()
+    asyncio.run(make_runner(db_session, dev, fake_tts, lambda pcm, rate: "sometimes").run())
+    types = [m["type"] for m in dev.sent]
+    for i, t in enumerate(types):
+        if t == "stop_listen":
+            assert types[i + 1] == "thinking"
+    assert dev.sent[-1]["mode"] == "stress"
+
+
+def test_multi_sentence_reply_is_sent_as_consecutive_utterances(db_session):
+    StressService.start_session(db_session, DEV)
+    dev = FakeDevice()
+    calls = []
+
+    def tts(text):
+        calls.append(text)
+        return tone(150), RATE
+    runner = make_runner(db_session, dev, tts, lambda pcm, rate: "sometimes")
+    asyncio.run(runner.speak(
+        "That sounds really heavy, thank you for telling me. I am right here. Want to go on?"))
+    types = [m["type"] for m in dev.sent]
+    assert types.count("speak_start") >= 2 and types.count("speak_start") == types.count("speak_end")
+    assert len(calls) == types.count("speak_start")
+
+
+def test_reprompt_is_varied_short_and_cached(db_session, monkeypatch):
+    from app.voice import runner as R
+    R._phrase_cache.clear()
+    monkeypatch.setattr(settings, "VOICE_MAX_MISSES", 8)
+    seen = []
+    monkeypatch.setattr(R.random, "choice", lambda seq: seq[len(seen) % len(seq)])
+    StressService.start_session(db_session, DEV)
+    dev = FakeDevice(answers=False)
+    calls = []
+
+    def tts(text):
+        calls.append(text)
+        return tone(50), RATE
+    runner = make_runner(db_session, dev, tts, lambda p, r: None)
+    orig = runner.speak
+
+    async def spy(text, **kw):
+        if kw.get("cache"):
+            seen.append(text)
+        return await orig(text, **kw)
+    runner.speak = spy
+    asyncio.run(runner.run())
+    assert len(set(seen)) > 3 and all(len(x) < 45 for x in seen)
+    assert dev.sent[-1]["type"] == "session_end" and dev.sent[-1]["score"] is None
+    # each fixed phrase is synthesized once even if spoken again
+    assert len([c for c in calls if c in R.REPROMPTS]) == len(set(c for c in calls if c in R.REPROMPTS))
+
+
+def test_chat_mode_hook_and_face(db_session):
+    dev = FakeDevice()
+    dev.inbox = asyncio.Queue()
+    dev.inbox.put_nowait(("json", {"type": "hello", "device_id": DEV, "mode": "chat"}))
+    asyncio.run(make_runner(db_session, dev, fake_tts, lambda p, r: "x").run())
+    assert dev.sent[0] == {"type": "error", "reason": "chat_unavailable"}      # base class: hook only
+
+    class ChatRunner(VoiceSessionRunner):
+        async def run_chat(self, hello):
+            await self.send_face("happy")
+            await self.speak("Hi friend!")
+            await self.send_session_end(None)
+
+    dev2 = FakeDevice()
+    dev2.inbox = asyncio.Queue()
+    dev2.inbox.put_nowait(("json", {"type": "hello", "device_id": DEV, "mode": "chat"}))
+    asyncio.run(ChatRunner(dev2, DEV, db_factory=lambda: db_session, tts=fake_tts).run())
+    assert dev2.sent[0] == {"type": "face", "emotion": "happy"}
+    assert dev2.sent[-1] == {"type": "session_end", "score": None, "mode": "chat"}
+
+
+def test_bad_mode_rejected(db_session):
+    dev = FakeDevice()
+    dev.inbox = asyncio.Queue()
+    dev.inbox.put_nowait(("json", {"type": "hello", "device_id": DEV, "mode": "karaoke"}))
+    asyncio.run(make_runner(db_session, dev, fake_tts, lambda p, r: "x").run())
+    assert dev.sent[0]["reason"] == "bad_mode"

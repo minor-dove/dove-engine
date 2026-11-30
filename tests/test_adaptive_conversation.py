@@ -276,8 +276,9 @@ def test_repeat_request_repeats_the_question_and_changes_nothing(db_session, moc
 def _mock_gemini(monkeypatch, handler):
     import httpx
     from app.services import llm_service as L
-    real = httpx.Client
-    monkeypatch.setattr(L.httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(L.http_pool, "get", lambda name="default": client)
+    monkeypatch.setattr(L.settings, "GROQ_API_KEY", None)
     monkeypatch.setattr(L.settings, "GEMINI_API_KEY", "test-key")
     monkeypatch.setattr(L.settings, "LLM_PROVIDER", "auto")
 
@@ -365,3 +366,34 @@ def test_spoken_lines_are_kept_short():
     out = shorten(long)
     assert len(out) <= 230 and out.endswith("on top of things so far this morning?")
     assert shorten("Short one. Fine?") == "Short one. Fine?"
+
+
+def test_groq_429_fails_fast_to_gemini_without_sleeping(monkeypatch):
+    import httpx
+    from app.services import llm_service as L
+    calls = []
+
+    def handler(req):
+        calls.append(str(req.url))
+        if "groq.com" in str(req.url):
+            return httpx.Response(429, headers={"retry-after": "4"}, json={"error": {}})
+        return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": '{"a": 1}'}]}}]})
+
+    _mock_gemini(monkeypatch, handler)
+    monkeypatch.setattr(L.settings, "GROQ_API_KEY", "gsk_real")
+    monkeypatch.setattr(L.settings, "LLM_PROVIDER", "groq")
+    monkeypatch.setattr(L.time, "sleep", lambda s: (_ for _ in ()).throw(AssertionError("slept")))
+    assert L.generate_json("s", "u") == {"a": 1}
+    assert len(calls) == 2 and "groq.com" in calls[0] and "googleapis" in calls[1]
+
+
+def test_groq_json_validate_failed_is_salvaged(monkeypatch):
+    import httpx
+    from app.services import llm_service as L
+    body = {"error": {"code": "json_validate_failed", "message": "bad",
+                      "failed_generation": 'Sure! {"reply": "hi there"}'}}
+    _mock_gemini(monkeypatch, lambda req: httpx.Response(400, json=body))
+    monkeypatch.setattr(L.settings, "GROQ_API_KEY", "gsk_real")
+    monkeypatch.setattr(L.settings, "GEMINI_API_KEY", None)
+    monkeypatch.setattr(L.settings, "LLM_PROVIDER", "groq")
+    assert L.generate_json("s", "u") == {"reply": "hi there"}
