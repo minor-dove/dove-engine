@@ -22,6 +22,8 @@ def user_tz(db: Session):
 
 
 def daypart_for(hour: int) -> str:
+    if hour < 5:          # after midnight is still "night", not morning
+        return "night"
     if hour < 12:
         return "morning"
     if hour < 17:

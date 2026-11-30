@@ -75,7 +75,7 @@ def _complete(db, mock, now, answers):
 # ---- 1. questions are specific to WHEN they are asked ----------------------------------------------
 
 def test_daypart_and_window(db_session):
-    assert [daypart_for(h) for h in (7, 13, 18, 23)] == ["morning", "afternoon", "evening", "night"]
+    assert [daypart_for(h) for h in (1, 7, 13, 18, 23)] == ["night", "morning", "afternoon", "evening", "night"]
     assert build_context(db_session, DEV, _at(9))["window"] == "so far this morning"
     assert build_context(db_session, DEV, _at(15))["window"] == "so far today"
 
